@@ -1,21 +1,20 @@
-# ESP32-S3 Camera Web Server
+# ESP32-S3 摄像头图传服务器
 
-ESP-IDF implementation of an Arduino-style CameraWebServer example for the
-Freenove ESP32-S3 WROOM camera board.
+本工程适用于 Freenove ESP32-S3 WROOM 摄像头开发板，通过局域网 Wi-Fi 提供 MJPEG 实时预览和 JPEG 抓拍。浏览器默认使用 320×240 流畅预览，可切换到弱网或高清档，也可选择适应屏幕或按图像原尺寸显示。所有预览档位都可抓拍原图。
 
-The project keeps the local `esp_idf_template` shape:
+工程沿用本地 `esp_idf_template` 的目录结构。
 
-- `main` registers application modules.
-- `components/bsp` owns board pin definitions.
-- `components/camera` wraps `esp32-camera`.
-- `components/wifi` connects the board as a Wi-Fi station.
-- `components/camera_web_server` exposes the browser endpoints.
+- `main` 注册应用模块。
+- `components/bsp` 定义开发板引脚。
+- `components/camera` 封装 `esp32-camera` 驱动。
+- `components/wifi` 负责将开发板作为 Wi-Fi 客户端（STA）接入热点（AP）。
+- `components/camera_web_server` 提供浏览器预览页面和 HTTP 接口。
 
-## Board Pins
+## 摄像头引脚
 
-The camera pins are from the provided Freenove pinout image:
+以下 GPIO 对应关系来自 Freenove 提供的开发板引脚图。
 
-| Signal | GPIO |
+| 摄像头信号 | GPIO |
 | --- | ---: |
 | CAM_SIOD | 4 |
 | CAM_SIOC | 5 |
@@ -32,35 +31,36 @@ The camera pins are from the provided Freenove pinout image:
 | CAM_Y2 | 11 |
 | CAM_PCLK | 13 |
 
-The board pinout does not show camera PWDN or RESET pins, so both are set to
-`GPIO_NUM_NC`.
+引脚图未标出摄像头的 PWDN 和 RESET 引脚，工程将两者均设为 `GPIO_NUM_NC`。
 
-## Configure
+## 环境与 Wi-Fi 配置
 
-Set the ESP-IDF environment first. From Git Bash/MSYS:
+在 Windows 的 Git Bash 或 MSYS 终端中，先加载 ESP-IDF 环境。
 
 ```bash
 source /c/kk_software/toolchain/esp_idf/frameworks/esp-idf-v5.5.4/export.sh
 ```
 
-Then configure Wi-Fi credentials:
+进入工程目录，选择 ESP32-S3 为目标芯片。
 
 ```bash
 cd /c/kk_data/code/esp32/esp32_idf/esp32_s3_camera_webserver
 idf.py set-target esp32s3
-idf.py menuconfig
 ```
 
-Edit:
+首次配网可以直接使用串口。烧录后打开 `idf.py -p <PORT> monitor`，在监视器中输入以下命令并回车。默认配置支持 UART0（115200 波特）和开发板原生 USB Serial/JTAG。
 
 ```text
-Camera Web Server -> Wi-Fi SSID
-Camera Web Server -> Wi-Fi password
+wifi set "你的 2.4 GHz Wi-Fi" "你的 Wi-Fi 密码"
 ```
 
-Defaults are in `sdkconfig.defaults`, but they are placeholder values.
+命令行默认无回显。含空格的名称或密码用双引号包住，双引号和反斜杠分别写成 `\"` 和 `\\`。SSID 为 1–32 字节，密码为 8–63 字节，也可以使用 64 个十六进制字符的 PSK。开放网络可输入 `wifi set "Guest WiFi"`。输入 `wifi status` 可查看连接状态和当前 IP。
 
-On this Windows setup, the helper scripts in this project are the simplest path:
+看到 `Wi-Fi credentials saved` 表示开发板已取得 DHCP 地址，并将凭据写入 NVS。随后串口会打印 `connected, ip=...`。重启或断电再上电后，开发板会自动连接该网络。要换网，再执行一次 `wifi set` 即可。新网络在试连时限内未取得 IP（默认 20 秒），开发板会恢复原配置。首次配网失败则继续等待串口命令。
+
+开机优先连接串口配网成功后保存的网络。还未使用串口配网时，可以在 `idf.py menuconfig` 的 **Camera Web Server** 菜单中填写 **Wi-Fi SSID** 和 **Wi-Fi password** 作为初始网络。保留占位 SSID 时，固件会复用板上已有的配置，包括旧固件保存的 STA 配置。已配置的热点暂时不可用时，开发板会持续重试，间隔最长为 30 秒。为便于实时预览，Wi-Fi 模块保持唤醒。
+
+在上述 Windows 环境中，也可以直接使用工程自带的批处理脚本。将 `COMx` 替换为开发板的实际串口号。
 
 ```bat
 menuconfig.bat
@@ -68,23 +68,150 @@ build.bat
 flash_monitor.bat COMx
 ```
 
-## Build and Flash
+开发板连接未锁定 BSSID 的网络时会扫描所有信道。对使用默认信号强度排序的配置，多个接入点广播同名 Wi-Fi 时优先尝试信号较强的接入点。这会增加连接时的扫描时间，预览过程中不会周期性重扫。
+
+## 编译与烧录
+
+在已加载 ESP-IDF 的终端中执行以下命令，将 `<PORT>` 替换为开发板串口。
 
 ```bash
 idf.py build
 idf.py -p <PORT> flash monitor
 ```
 
-After the board connects to Wi-Fi, the monitor prints the assigned IP address.
-Open that IP address in a browser.
+开发板连上 Wi-Fi 后，在同一局域网的浏览器中打开串口日志打印的 IP 地址，即可进入预览页面。
 
-## HTTP Endpoints
+本机的 `esp-dev` 容器已挂载工程目录，并提供 ESP-IDF 5.5.4。使用容器时，先从主机进入容器，再加载环境、编译并烧录。
 
-- `/` browser page with live stream
-- `/stream` MJPEG stream
-- `/capture` single JPEG frame
-- `/status` JSON status
+```bash
+docker exec -it -w /workspace/esp32_idf/esp32_s3_camera_webserver esp-dev bash
+source /opt/esp-idf/export.sh
+idf.py -p /dev/ttyACM0 build flash monitor
+```
 
-The default camera frame size is `QSXGA 2560x1920`, the highest frame size
-advertised by `esp32-camera` for OV5640. If the hotspot link is too slow, lower
-`Camera Web Server -> Camera frame size` in `menuconfig.bat`.
+## HTTP 接口
+
+- `/` 打开实时预览页面。网页通过 `?compact=1` 请求压缩流，在浏览器还原 JPEG 后显示。直接打开下列视频地址仍可接收标准 MJPEG。
+- `/stream` 提供按工程配置采集的高清 MJPEG，默认 1024×768、JPEG 质量参数 10。
+- `/stream/economy` 提供高清省流预览。分辨率与高清档相同，传感器使用更强的 JPEG 压缩以减少传输量，小字、纹理等细节可能损失。JPEG 质量参数取 45 与工程配置中的较大值。
+- `/stream/smooth` 提供 320×240 流畅 MJPEG，`/stream/low` 提供 160×120 弱网 MJPEG。传感器直接输出对应尺寸，JPEG 质量参数分别为 50 和 40。如果工程配置选择了更强的压缩，会沿用该参数。四档共用一个预览名额。已有连接时，第二个预览请求会收到 HTTP 503 和 `Retry-After`。每帧头部包含 JPEG 字节数和采集开始时间戳，单位为微秒，从开发板启动时算起。
+- `/capture` 按高清档的尺寸和质量抓拍一张 JPEG。其他档位预览期间抓拍时，固件切换传感器设置，丢弃切换前的缓存帧，并核对新 JPEG 的尺寸。原图取出后，视频恢复所选档位。传输原图期间，其他预览档的目标上限为 15 FPS，给抓拍预留带宽。
+- `/status` 中的 `width`、`height` 和 `jpeg_quality` 对应高清预览和抓拍，`smooth`、`low` 和 `economy` 分别给出流畅、弱网和高清省流档参数。`stream_profile` 在预览时为 `detail`、`smooth`、`low` 或 `economy`，空闲时为 `null`。状态还包括预览连接状态、已完整发送的视频帧总数、取帧失败次数、Wi-Fi 信号强度（RSSI，单位 dBm），以及可按字节访问的内部堆内存剩余量。无法获取信号强度时，`wifi_rssi_dbm` 为 `null`。
+
+`/status` 按最近 5 个已结束的 1 秒窗口统计帧率、每帧 JPEG 平均字节数、平均取帧耗时和平均发送耗时，只计入窗口内完整发出的帧。取帧耗时包含等待帧缓冲区的时间。发送耗时从取到帧开始，到 TCP 协议栈接收完整帧为止。`uptime_us` 是生成状态响应时的微秒时间戳，与视频帧的 `X-Timestamp` 使用同一时钟。要测量从取景到屏幕发光的端到端延迟，可使用下文的时钟拍摄方法。
+
+### 接收前缀压缩流
+
+在视频地址后面加 `?compact=1`，设备返回 `multipart/mixed; boundary=frame`。每个部件的类型为 `application/octet-stream`，`Content-Length` 是实际发送的字节数。首帧是完整 JPEG。从第二帧起，若有 `X-Jpeg-Prefix: N`，接收端取上一个已还原 JPEG 的前 N 字节，拼上当前部件，即得到本帧的完整 JPEG。没有该字段时，直接使用部件内容。最多复用 1024 字节，重连后从完整首帧重新开始。即使跳过显示某帧，也要先还原它才能解析下一帧。
+
+诊断时可加 `&crc=1`，以部件中的 `X-Jpeg-Crc32` 核对接收端还原的 JPEG。日常预览省去该字段。`/status` 的 `avg_jpeg_bytes` 统计还原后的原始 JPEG 大小。以下命令对比同一批 JPEG 的压缩效果，并测试抓拍和重连。
+
+```bash
+board=http://192.168.1.42
+python3 tools/compare_compression.py "$board" --profile smooth --frames 100
+python3 tools/compare_compression.py "$board" --profile smooth --frames 100 --compact
+python3 tools/compare_compression.py "$board" --profile smooth --frames 100 --compact --crc
+python3 tools/verify_preview.py "$board" --profile smooth --compact --seconds 60 --cycles 3
+```
+
+## 如何权衡预览清晰度和流畅度
+
+高清档与抓拍默认使用 XGA（1024×768）、JPEG 质量参数 10 和两个位于 PSRAM 的帧缓冲区。在 `idf.py menuconfig` 的 **Camera Web Server** 菜单中，可调整 **Camera frame size** 和 **JPEG quality**。本工程对比了 SVGA（800×600，质量 10）、XGA（质量 10）和 XGA（质量 14）三档。JPEG 质量参数的数值越大，压缩越强。已有工程优先使用本地 `sdkconfig` 中保存的设置。
+
+比较时固定开发板位置和光照，每档测量 60 秒。关闭其他预览标签页，将命令中的示例地址替换为串口日志打印的开发板地址。可分别测四档，也可运行一小时并进行 30 次预览开关测试。
+
+```bash
+board=http://192.168.1.42
+python3 tools/verify_preview.py "$board" --profile smooth --seconds 60
+python3 tools/verify_preview.py "$board" --profile low --seconds 60
+python3 tools/verify_preview.py "$board" --profile economy --seconds 60
+python3 tools/verify_preview.py "$board" --profile detail --seconds 60
+python3 tools/verify_preview.py "$board" --profile smooth --seconds 3600 --probe-interval 60 --cycles 30
+```
+
+测试脚本在客户端解析完整 JPEG，按 1 秒窗口统计收到的帧数。读流期间，脚本会并发请求设备状态、核对抓拍尺寸，并验证第二个预览请求是否收到 HTTP 503。报告包含已完成请求的 HTTP 响应时间、板端取帧和发送耗时，以及断开预览后的内部堆剩余量。并发 HTTP 请求的目标是在 2 秒内完成，抓拍以收到整张 JPEG 为准。视频流中断时，脚本会记录一次失败并重新连接，断线时间计入帧率统计。
+
+日常观察场景按以下三项目标选择档位。
+
+- 至少 90% 的 1 秒窗口内，客户端收到 **12 帧或更多**完整画面。
+- 在实际观察距离，标签上的 10 个字符至少能辨认出 **9 个**。
+- 从摄像头取景到浏览器显示的延迟，其第 95 百分位数（P95）不超过 **400 毫秒**。
+
+测量显示延迟时，让开发板摄像头对准毫秒时钟，再用另一台相机将时钟本身和浏览器中的时钟画面拍进同一段视频。从录像中选取多帧，分别计算两个时钟读数之差。对比各档时，保持字符大小、观察距离、光照、热点和浏览器一致，在满足三项目标的档位中选择保留细节最多的一档。
+
+## 压缩传输实测（2026-11-28）
+
+通过 `/dev/ttyACM0` 刷写应用分区，使用同一块 OV5640 开发板及其原有 Wi-Fi。临时实验固件用 ESP32-S3 ROM miniz 对每张传感器 JPEG 做一次快速 DEFLATE，主机逐帧 zlib 解压。另一次用前缀压缩并重建 JPEG。两组都核对了板端原始 JPEG 的 CRC32，全部通过。两次采样按相同分辨率和质量分时进行，各自以本次原始 JPEG 总字节数计算节省比例。
+
+| 预览档 | DEFLATE 帧数 | DEFLATE 负载节省 | 板端平均编码耗时 | 前缀压缩帧数 | 前缀负载节省 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 流畅 320×240 | 60 | 8.76% | 5.84 ms | 35 | 16.79% |
+| 弱网 160×120 | 60 | 11.77% | 2.94 ms | 35 | 35.45% |
+| 高清 1024×768 | 15 | 0.39% | 119.07 ms | 8 | 1.11% |
+
+在上述前缀校验轮次中，计入 multipart 边界、部件头和 CRC 诊断字段，流畅、弱网和高清三档相对完整发送同一批 JPEG 的字节数分别少 14.88%、30.69% 和 1.00%。这些数字只计 HTTP 响应体。
+
+实机 Chrome 在流畅档分别运行普通和前缀模式各 20 秒。普通模式完成解码 280 帧（14.0 FPS），前缀模式 353 帧（17.65 FPS）。两端时钟用每轮开始和结束时各 10 个状态请求校准，从帧采集时间戳到浏览器解码完成的 P95 分别为 239–297 ms 和 134–204 ms。该指标只统计成功解码且能匹配时间戳的画面，显示器发光延迟需另行光学测量。
+
+回烧正式固件后按相反顺序各测 20 秒。前缀模式解码 419 帧（20.95 FPS），普通模式解码 441 帧（22.05 FPS）。两者采集至解码的 P95 估计区间分别为 72–141 ms 和 49–107 ms。两轮浏览器对照的快慢顺序不同，节省字节没有带来稳定的帧率或延迟增益。
+
+流畅档另用前缀和 CRC 连续运行 35 秒，期间并发抓拍 5 次，共收到 528 帧（15.09 FPS），3 次断开重连都收到有效首帧。85.71% 的秒窗口收到至少 12 帧，最慢抓拍 2.56 秒。低流量不能消除无线链路的抖动。另对发射功率上限做了正序、逆序各一轮的 12 秒测试，20 dBm 收到 1.80–2.08 FPS，13 dBm 收到 1.34–1.86 FPS，约 8 dBm 收到 0.74–1.21 FPS。正式固件沿用驱动的功率设置。
+
+对高清档另测了传感器 JPEG 压缩。三轮均保留 1024×768 并启用前缀传输，分时测得质量参数 10、30、45 的原始 JPEG 分别为 56.7、27.8、22.9 kB/帧（各 3、33、30 帧）。参数 45 用于“高清预览（省流）”。对两种较强压缩都在预览期间抓拍，抓拍的量化表均与原质量 10 完全一致，随后的预览帧恢复了所选档位的量化表。传感器压缩会损失细节，实际节省比例随画面而变。
+
+回烧正式固件后，在同一位置连续测试高清与高清省流入口各约 15 秒，均开启前缀传输。高清档收到 42 帧（2.74 FPS），每帧 JPEG 平均 55.1 kB。高清省流档收到 89 帧（5.85 FPS），平均 22.0 kB。帧间隔 P95 从 541 ms 缩短到 307 ms。两档均解码到 1024×768，同时抓拍的原图量化表相同。两轮分时进行，帧率还受无线吞吐变化影响。
+
+在正式固件的日常传输模式（无 CRC 诊断字段）下，各取 100 帧，与完整发送同一批 JPEG 的 multipart 响应体比较，流畅档从 367,815 字节减到 307,759 字节（省 16.33%），弱网档从 178,685 字节减到 119,165 字节（省 33.31%）。另一次并发抓拍测试持续 60 秒，流畅档共收到 1,171 张通过 CRC 的完整 JPEG（19.52 FPS），58 个秒窗口达到 12 FPS。6 次原图抓拍最慢 1.38 秒，3 次重新连接均成功，新增取帧失败为零。该轮 RSSI 为 −45 至 −36 dBm。
+
+## 已配置局域网实测（2026-11-24）
+
+使用 `esp-dev` 容器中的 ESP-IDF 5.5.4，经 `/dev/ttyACM0` 写入应用分区。开发板从 NVS 读取已保存的 Wi-Fi，重启后自动取得 DHCP 地址。本机通过有线网口访问开发板。以下是选择各档参数时的分时测量，现场光照和无线负载未作控制。客户端逐帧检查 JPEG 边界及实际尺寸，并在预览期间下载 1024×768、质量参数 10 的原图。
+
+| 固件与预览档位 | 时长 | 完整帧 | 客户端平均 FPS | 达到 12 FPS 的秒窗口 | 最慢原图抓拍 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 原固件，1024×768 / 10 | 60 秒 | 55 | 0.92 | 0% | 4.67 秒 |
+| 优化后高清，1024×768 / 10 | 60 秒 | 58 | 0.97 | 0% | 5.73 秒 |
+| 流畅，320×240 / 50 | 300 秒 | 5,117 | 17.06 | 78.67% | 2.80 秒 |
+| 弱网，160×120 / 40 | 300 秒 | 4,569 | 15.23 | 72.33% | 5.77 秒 |
+
+原固件每 5 秒查询状态并抓拍一次，其余各轮间隔为 10 秒。两轮五分钟测试均完成 30 次原图抓拍，其中流畅档 6 次、弱网档 16 次用时达到或超过 2 秒。流畅档和弱网档的典型 JPEG 帧大小分别为 2.68 KiB 和 1.30 KiB，取各次板端五秒平均值的中位数。两轮的 RSSI 采样范围分别为 −80 至 −56 dBm、−69 至 −55 dBm。
+
+两轮五分钟测试均无视频连接中断、帧计数器重置或新增取帧失败。随后分别连续开关预览 30 次，均收到完整首帧并释放连接。另一客户端尝试打开预览均收到 HTTP 503。较小的图像降低了传输量，局域网负载测试仍出现低于 12 FPS 的秒窗口和超过 2 秒的原图抓拍。
+
+另以 XGA / 10 尝试了 65,535 字节的 TCP 发送缓冲和 16 的 Wi-Fi 发送聚合窗口，60 秒仅收到 64 帧，并发抓拍最长 16.72 秒。最终固件使用原工程的 5,760 字节发送缓冲和 6 的 Wi-Fi 发送聚合窗口。
+
+最终组合回烧后，开发板自动接入信道 6。本机对默认流畅档复测 60 秒，收到 1,154 张完整画面（19.23 FPS），58 个秒窗口达到 12 帧。6 次并发原图抓拍均在 1.34 秒内完成，状态查询最长 264 毫秒，RSSI 采样为 −49 至 −39 dBm。随后弱网档复测 60 秒，收到 914 帧（15.23 FPS），50 个秒窗口达到 12 帧。6 次抓拍中有 2 次耗时达到或超过 2 秒，最长 3.10 秒。
+
+在 Chrome 的 390 像素宽移动视口中，适应屏幕时图像宽 358 个 CSS 像素。切换为原尺寸时，弱网档宽 160 像素，高清档宽 1024 像素。实测可在三档之间切换、停止和重新连接，Chrome 原生 MJPEG 图像元素也能解码视频流。
+
+在最终固件的默认流畅档，Chrome 单独预览 30 秒，记录到 469 张完成解码且可对应帧时间戳的 JPEG。用采样前后各 24 次 `/status` 请求的往返时间约束两端时钟偏差，从摄像头帧起点到 `HTMLImageElement.decode()` 完成的 P95 估算为 159–204 毫秒。另分别在流畅和弱网预览期间连续抓拍 4 张原图，完整解码后的尺寸和 JPEG 量化表均与高清流一致。标签辨识率和实际屏幕显示延迟仍待光学对照测量。
+
+## 实板测试记录（2026-11-23）
+
+测试板采用上述 Freenove 引脚、ESP32-S3 芯片（修订版 0.2）、8 MiB 八线 PSRAM 和 OV5640 摄像头。开发板以 STA 模式连接 Linux NetworkManager 创建的 2.4 GHz 热点，使用信道 11，启用 802.11b/g/n，实测 RSSI 为 −45 至 −35 dBm。镜头拍摄现场原有场景，光照和拍摄距离未作测量。
+
+| 分辨率 / JPEG 质量参数 | 板端仅采集（FPS） | 采集的 JPEG 平均大小（KiB/帧） | 客户端实收（FPS） | 达到 12 FPS 的 1 秒窗口占比 |
+| --- | ---: | ---: | ---: | ---: |
+| XGA / 10 | 19.22 | 33.3 | 0.90 | 0% |
+| SVGA / 10 | 22.20 | 24.1 | 0.00 | 0% |
+| XGA / 14 | 19.22 | 29.5 | 0.00 | 0% |
+
+板端采集测试每档持续 10 秒，循环取出 JPEG 帧缓冲区并立即归还。无线传输另行测试，每档运行 60 秒。客户端只统计收到的完整视频帧，期间并发请求状态和抓拍。
+
+XGA / 10 在 60 秒内送达 54 帧。状态查询和抓拍的最长响应时间分别为 1.72 秒和 3.83 秒，第二个预览请求在 0.37 秒后收到 HTTP 503。SVGA / 10 和 XGA / 14 两轮均出现请求超时，客户端在各自的测量时段内收到的完整视频帧数均为 0。
+
+单独关闭摄像头后，传输 64 KiB 数据仍需数秒。按 XGA / 10 实测平均每帧 33.3 KiB 计算，达到 12 FPS 仅 JPEG 数据就需要约 3.3 Mbit/s 的吞吐量。这条链路上三档均未达到帧率目标，暂以 XGA / 10 作为起始档位。标签可读率和端到端显示延迟仍待光学实测。
+
+为对照网络角色的影响，另一次测试由开发板创建 WPA2 加密热点，同一台笔记本作为客户端接入。同样使用 XGA / 10，客户端在 60 秒内收到 110 帧（1.83 FPS），抓拍最长耗时 3.95 秒。正式固件使用 STA 模式。
+
+开机时测试热点处于关闭状态，HTTP 服务仍正常启动。快速重试次数用尽后，开发板继续尝试连接，并在热点可用后取得 IP 地址。在 Chrome 的 390 像素宽移动视口中，XGA 画面在适应屏幕模式下宽 358 个 CSS 像素，原尺寸模式下宽 1024 像素。停止预览会释放连接，重新连接后能显示新的 JPEG。随后在信道 1 关闭 WPA2 热点 65.6 秒，热点以原地址恢复约 45 秒后，同一个浏览器标签页收到新帧。
+
+在开发板本机进行了 4 次独立测试。每次都保持一个慢速视频连接，同时请求状态和抓拍，并检查第二个预览请求是否收到 HTTP 503。每次停止 HTTP 服务均耗时 105 毫秒，随后均能成功重启服务。
+
+在信道 1 的一小时长测中，正式 STA 固件使用 XGA / 10，客户端共收到 2,412 帧完整画面（平均 0.67 FPS），达到 12 FPS 的 1 秒窗口占比为 0%。同一个预览连接全程保持打开，每分钟并发查询一次状态、抓拍一张 JPEG。状态查询最长耗时 1.82 秒，抓拍最长耗时 6.48 秒。第二个预览请求在 226 毫秒后收到 HTTP 503。
+
+在有完整帧发出的 5 秒窗口中，先分别计算平均取帧耗时和平均发送耗时，再取各窗口的中位数，结果分别为 0.65 毫秒和 1.61 秒。RSSI 为 −40 至 −34 dBm。测试期间帧计数器未重置，摄像头取帧失败次数也未增加。一小时内，串口监视器未记录到开发板重启、系统崩溃（panic）或看门狗事件。
+
+长测后连续开关预览 30 次，每次均收到完整首帧，关闭后均释放了预览连接。测试前内部堆可用空间为 213,079 字节，最后一次关闭预览后的 25 至 125 秒内，5 次空闲采样均为 213,095 字节。
+
+测试结束后，笔记本已重新接入原 Wi-Fi，临时网络配置已清理。开发板启动正式 STA 固件并读取板上保存的办公 Wi-Fi 配置。最后一次启动检查持续 46 秒，OV5640 和 HTTP 服务均已启动。开发板多次报告 Wi-Fi 握手超时（原因码 204），未获得 IP 地址。

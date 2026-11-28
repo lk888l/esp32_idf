@@ -20,7 +20,7 @@ dependencies:
       require: private
       version: '>=5.0'
     source:
-      registry_url: https://components.espressif.com
+      registry_url: https://components.espressif.com/
       type: service
     version: 1.3.1
   idf:
@@ -29,6 +29,7 @@ dependencies:
     version: 5.5.4
 direct_dependencies:
 - espressif/esp32-camera
-manifest_hash: 2e0221fdf482ff85c4c5704a8f7d3be2812151b0bbe3cf47fa085029e772ce22
+- espressif/esp_jpeg
+manifest_hash: d94f2d1bb8915f465d455099be90bcf65fe0f52ad251221dc31b8b8b53b6ae71
 target: esp32s3
 version: 2.0.0

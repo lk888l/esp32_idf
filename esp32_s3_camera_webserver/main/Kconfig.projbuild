@@ -4,27 +4,32 @@ config CAMERA_WEB_WIFI_SSID
     string "Wi-Fi SSID"
     default "YOUR_WIFI_SSID"
     help
-        Wi-Fi network name used by the camera web server.
+        Initial Wi-Fi network when no network has been saved using serial
+        setup. Leave the placeholder to reuse a saved station profile or
+        wait for serial setup.
 
 config CAMERA_WEB_WIFI_PASSWORD
     string "Wi-Fi password"
     default "YOUR_WIFI_PASSWORD"
     help
-        Wi-Fi password used by the camera web server.
+        Password for the initial Wi-Fi network. Leave empty for an open network.
 
 config CAMERA_WEB_WIFI_MAXIMUM_RETRY
-    int "Wi-Fi maximum retry count"
+    int "Number of fast Wi-Fi retries before exponential backoff"
     default 8
     range 1 30
 
 config CAMERA_WEB_WIFI_CONNECT_TIMEOUT_MS
-    int "Wi-Fi connect timeout in milliseconds"
+    int "Time limit per Wi-Fi connection attempt in milliseconds"
     default 20000
     range 1000 120000
+    help
+        Also limits how long a new network is tried after a serial wifi set
+        command before returning to the previous configuration.
 
 choice CAMERA_WEB_FRAMESIZE
     prompt "Camera frame size"
-    default CAMERA_WEB_FRAMESIZE_QSXGA
+    default CAMERA_WEB_FRAMESIZE_XGA
 
 config CAMERA_WEB_FRAMESIZE_QVGA
     bool "QVGA 320x240"

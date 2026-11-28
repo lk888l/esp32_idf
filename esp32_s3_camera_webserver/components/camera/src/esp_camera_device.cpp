@@ -1,9 +1,17 @@
 #include "esp_camera_device.hpp"
 
 #include "bsp_board.hpp"
+#include "esp_timer.h"
+#include "jpeg_decoder.h"
 #include "sdkconfig.h"
 
+#include <algorithm>
+
 namespace {
+
+constexpr camera::JpegSettings kSmoothPreview{FRAMESIZE_QVGA, 50};
+constexpr camera::JpegSettings kLowBandwidthPreview{FRAMESIZE_QQVGA, 40};
+constexpr int kEconomyJpegQuality = 45;
 
 framesize_t configured_frame_size()
 {
@@ -72,6 +80,8 @@ bool EspCameraDevice::initialize()
     }
 
     sensor_t* cam_sensor = esp_camera_sensor_get();
+    detail_ = {cam_sensor ? cam_sensor->status.framesize : config.frame_size, config.jpeg_quality};
+    settings_changed_us_ = 0;
     if (cam_sensor != nullptr) {
         int vflip = 0;
         int hmirror = 0;
@@ -109,13 +119,68 @@ bool EspCameraDevice::deinitialize()
     return true;
 }
 
-camera_fb_t* EspCameraDevice::capture()
+JpegSettings EspCameraDevice::settings(Profile profile) const
 {
-    if (!initialized_) {
+    if (profile == Profile::Detail) {
+        return detail_;
+    }
+    if (profile == Profile::Economy) {
+        return {detail_.size, std::max(detail_.quality, kEconomyJpegQuality)};
+    }
+    const auto preview = profile == Profile::Smooth ? kSmoothPreview : kLowBandwidthPreview;
+    return {std::min(detail_.size, preview.size), std::max(detail_.quality, preview.quality)};
+}
+
+camera_fb_t* EspCameraDevice::capture(Profile profile)
+{
+    // Keep sensor writes and acquisition together. The caller can transmit its
+    // acquired JPEG while another request uses the other framebuffer.
+    std::lock_guard lock(capture_mutex_);
+    auto* cam_sensor = sensor();
+    if (!cam_sensor) {
         return nullptr;
     }
 
-    return esp_camera_fb_get();
+    const auto desired = settings(profile);
+    if (cam_sensor->status.framesize != desired.size || cam_sensor->status.quality != desired.quality) {
+        const bool size_ok = cam_sensor->status.framesize == desired.size ||
+                             cam_sensor->set_framesize(cam_sensor, desired.size) == 0;
+        const bool quality_ok = cam_sensor->status.quality == desired.quality ||
+                                cam_sensor->set_quality(cam_sensor, desired.quality) == 0;
+        settings_changed_us_ = esp_timer_get_time();
+        discard_first_fresh_ = true;
+        if (!size_ok || !quality_ok) {
+            return nullptr;
+        }
+    }
+
+    // Queued JPEGs retain their original pixels. The driver assigns width and
+    // height at dequeue time, so check the JPEG itself across a mode change.
+    for (int i = 0; i < CONFIG_CAMERA_WEB_FB_COUNT + 5; ++i) {
+        auto* frame = esp_camera_fb_get();
+        if (!frame || !settings_changed_us_) {
+            return frame;
+        }
+        const int64_t started = frame->timestamp.tv_sec * 1000000LL + frame->timestamp.tv_usec;
+        if (started >= settings_changed_us_) {
+            if (discard_first_fresh_) {
+                discard_first_fresh_ = false; // Allow one VSYNC for sensor settings to latch.
+            } else {
+                esp_jpeg_image_cfg_t jpeg{};
+                jpeg.indata = frame->buf;
+                jpeg.indata_size = frame->len;
+                esp_jpeg_image_output_t image{};
+                const auto& expected = resolution[desired.size];
+                if (esp_jpeg_get_image_info(&jpeg, &image) == ESP_OK &&
+                    image.width == expected.width && image.height == expected.height) {
+                    settings_changed_us_ = 0;
+                    return frame;
+                }
+            }
+        }
+        esp_camera_fb_return(frame);
+    }
+    return nullptr;
 }
 
 void EspCameraDevice::release(camera_fb_t* frame)
@@ -123,15 +188,6 @@ void EspCameraDevice::release(camera_fb_t* frame)
     if (frame != nullptr) {
         esp_camera_fb_return(frame);
     }
-}
-
-sensor_t* EspCameraDevice::sensor() const
-{
-    if (!initialized_) {
-        return nullptr;
-    }
-
-    return esp_camera_sensor_get();
 }
 
 } // namespace camera

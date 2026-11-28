@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ESP32-S3 摄像头</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; }
+    body { margin: 0; background: #101516; color: #eef3f1; }
+    main { max-width: 80rem; margin: auto; padding: 1rem; }
+    h1 { font-size: 1.4rem; }
+    nav { display: flex; flex-wrap: wrap; align-items: center; gap: .7rem; }
+    button, select, a { font: inherit; }
+    button, select { padding: .4rem .75rem; cursor: pointer; }
+    a { color: #9fe4cd; }
+    #viewport { overflow: auto; }
+    img { display: block; width: 100%; height: auto; }
+    #viewport.native img { width: auto; max-width: none; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>ESP32-S3 摄像头</h1>
+    <nav aria-label="预览控制">
+      <select id="profile" aria-label="预览画质">
+        <option value="/stream/smooth">流畅预览</option>
+        <option value="/stream/low">弱网预览</option>
+        <option value="/stream/economy">高清预览（省流）</option>
+        <option value="/stream">高清预览</option>
+      </select>
+      <button id="toggle">停止预览</button>
+      <button id="size" aria-pressed="false">原尺寸</button>
+      <a href="/capture" target="_blank" rel="noopener">抓拍原图</a>
+      <a href="/status" target="_blank" rel="noopener">设备状态</a>
+    </nav>
+    <p id="state" role="status">正在连接…</p>
+    <div id="viewport"><img id="preview" alt="摄像头实时画面"></div>
+    <noscript>
+      <style>#profile, #toggle, #size, #state, #viewport { display: none; }</style>
+      <img src="/stream/smooth" alt="摄像头实时画面">
+    </noscript>
+  </main>
+  <script>
+    const preview = document.getElementById('preview');
+    const profile = document.getElementById('profile');
+    const toggle = document.getElementById('toggle');
+    const size = document.getElementById('size');
+    const viewport = document.getElementById('viewport');
+    const state = document.getElementById('state');
+    let running = true;
+    let controller;
+    let retryTimer;
+    let frameUrl;
+
+    function display(frame) {
+      const previous = frameUrl;
+      frameUrl = URL.createObjectURL(new Blob([frame], {type: 'image/jpeg'}));
+      preview.src = frameUrl;
+      if (previous) URL.revokeObjectURL(previous);
+      if (state.textContent !== '实时预览') state.textContent = '实时预览';
+    }
+
+    async function connect() {
+      const current = new AbortController();
+      controller = current;
+      state.textContent = '正在连接…';
+      let lastByte = performance.now();
+      const watchdog = setInterval(() => {
+        if (performance.now() - lastByte > 15000) current.abort();
+      }, 3000);
+      try {
+        const path = profile.value;
+        const options = {signal: current.signal, cache: 'no-store'};
+        let response = await fetch(path + '?compact=1', options);
+        if (response.status === 400 || response.status === 404) {
+          await response.body?.cancel();
+          response = await fetch(path, options);
+        }
+        if (!response.ok) throw new Error('Stream unavailable');
+        const mime = response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
+        const compact = mime === 'multipart/mixed';
+        if (!compact && mime !== 'multipart/x-mixed-replace') throw new Error('Invalid stream type');
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        const header = [];
+        const previousPrefix = new Uint8Array(compact ? 1024 : 0);
+        let availablePrefix = 0;
+        let frame;
+        let written = 0;
+        // HTTP chunks can split either a multipart header or a JPEG, and can
+        // contain the end of one image followed by the next part.
+        while (!current.signal.aborted) {
+          const {value, done} = await reader.read();
+          if (done || current.signal.aborted) break;
+          lastByte = performance.now();
+          let offset = 0;
+          let latest;
+          while (offset < value.length) {
+            if (frame) {
+              const count = Math.min(value.length - offset, frame.length - written);
+              frame.set(value.subarray(offset, offset + count), written);
+              written += count;
+              offset += count;
+              if (written === frame.length) {
+                if (compact) {
+                  // Every part may reference its predecessor, including frames skipped by display().
+                  availablePrefix = Math.min(previousPrefix.length, frame.length);
+                  previousPrefix.set(frame.subarray(0, availablePrefix));
+                }
+                latest = frame;
+                frame = undefined;
+              }
+              continue;
+            }
+            header.push(value[offset++]);
+            const n = header.length;
+            if (n > 512) throw new Error('Invalid frame header');
+            if (n >= 4 && header[n - 4] === 13 && header[n - 3] === 10 &&
+                header[n - 2] === 13 && header[n - 1] === 10) {
+              const text = decoder.decode(Uint8Array.from(header));
+              const length = Number(text.match(/\r\nContent-Length:[ \t]*(\d+)\r\n/i)?.[1]);
+              const prefixField = text.match(/\r\nX-Jpeg-Prefix:[ \t]*([^\r\n]*)\r\n/i);
+              const prefix = prefixField ? Number(prefixField[1]) : 0;
+              if (!text.startsWith('\r\n--frame\r\n') || !Number.isInteger(length) ||
+                  (prefixField && (!compact || !/^\d+$/.test(prefixField[1]))) ||
+                  prefix > availablePrefix || length < 1 || length + prefix > 8 * 1024 * 1024) {
+                throw new Error('Invalid JPEG part');
+              }
+              frame = new Uint8Array(prefix + length);
+              if (prefix) frame.set(previousPrefix.subarray(0, prefix));
+              written = prefix;
+              header.length = 0;
+            }
+          }
+          if (latest) display(latest);
+        }
+      } catch {
+        // Network errors, busy responses and partial frames all start a fresh request.
+      } finally {
+        clearInterval(watchdog);
+        current.abort();
+        if (controller === current && running) {
+          state.textContent = '连接中断或摄像头正忙，正在重试…';
+          retryTimer = setTimeout(connect, 2500);
+        }
+      }
+    }
+
+    toggle.onclick = () => {
+      running = !running;
+      clearTimeout(retryTimer);
+      toggle.textContent = running ? '停止预览' : '重新连接';
+      if (running) {
+        connect();
+      } else {
+        controller.abort();
+        controller = undefined;
+        preview.removeAttribute('src');
+        if (frameUrl) URL.revokeObjectURL(frameUrl);
+        frameUrl = undefined;
+        state.textContent = '预览已停止';
+      }
+    };
+    profile.onchange = () => {
+      if (running) {
+        clearTimeout(retryTimer);
+        controller.abort();
+        connect();
+      }
+    };
+    size.onclick = () => {
+      const native = viewport.classList.toggle('native');
+      size.setAttribute('aria-pressed', String(native));
+      size.textContent = native ? '适应屏幕' : '原尺寸';
+    };
+
+    connect();
+  </script>
+</body>
+</html>

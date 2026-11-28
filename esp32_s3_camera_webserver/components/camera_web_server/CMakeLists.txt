@@ -3,10 +3,15 @@ idf_component_register(
         "src/camera_web_server_module.cpp"
     INCLUDE_DIRS
         "include"
+    EMBED_TXTFILES
+        "web/index.html"
     REQUIRES
         app
         camera
+        esp_event
         esp_http_server
         esp_timer
+        esp_wifi
+        lwip
         logger
 )

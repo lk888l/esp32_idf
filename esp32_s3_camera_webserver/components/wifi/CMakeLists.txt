@@ -1,5 +1,6 @@
 idf_component_register(
     SRCS
+        "src/wifi_console.cpp"
         "src/wifi_station_module.cpp"
     INCLUDE_DIRS
         "include"
@@ -7,7 +8,12 @@ idf_component_register(
         app
         esp_event
         esp_netif
+        esp_timer
         esp_wifi
         logger
         nvs_flash
+    PRIV_REQUIRES
+        console
+        esp_driver_uart
+        esp_driver_usb_serial_jtag
 )

@@ -7,4 +7,7 @@ idf_component_register(
         bsp
         esp32-camera
         logger
+    PRIV_REQUIRES
+        esp_jpeg
+        esp_timer
 )
