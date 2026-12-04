@@ -108,7 +108,7 @@ python tools/ble_gateway.py --ble <StickS3控制端地址> read 7
 | `write` | `generation, handle, data` | 十六进制数据，Write Request，等待远端确认 |
 | `subscribe` | `generation, handle, mode` | 写显式 CCCD；0 取消，1 通知，2 指示 |
 | `mtu` | `generation` | 外连 MTU 交换；结果为两字节小端 MTU |
-| `pair` | `generation` | 外连加密/配对，沿用 Just Works 和 bond 存储 |
+| `pair` | `generation` | 外连加密/配对并保存绑定。对端支持输入时，在对端输入本机 BLE 页显示的六位码 |
 | `result` | `ticket, index?, offset?` | 非消耗式结果分页，可选字段默认 0 |
 | `events` | `generation, after?` | 游标之后最早仍保留的事件 |
 | `events` | `generation, sequence, offset?` | 固定事件编号读取后续页 |

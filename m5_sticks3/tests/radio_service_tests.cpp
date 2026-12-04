@@ -177,6 +177,17 @@ void common_checks(Service& service)
     submit("ble forget all"); service.process(); ble_up(service);
     check(cli("ble saved").number("count") == 0, "forget wins over later BLE connect callback");
 
+    fake::ble_diag.pairing_code = 765432;
+    service.process();
+    const char* passkey = R"({"v":1,"id":1,"op":"ble.passkey","origin":"serial"})";
+    check(invoke(passkey).number("code") == 765432, "physical USB can read the displayed SMP passkey");
+    for (const auto remote : {fake::ble, fake::http}) {
+        check(invoke(passkey, remote).string("error") == "physical_only", "radio cannot read the SMP passkey");
+        check(invoke(R"({"v":1,"id":1,"op":"ble.status"})", remote).text.find("765432") == std::string::npos,
+              "radio diagnostics exclude the SMP passkey");
+    }
+    fake::ble_diag.pairing_code = 0;
+    service.process();
     const auto unauthorized = invoke(R"({"v":1,"id":1,"op":"wifi.disable","origin":"serial"})", fake::http);
     check(unauthorized.string("error") == "unauthorized", "wire input cannot spoof trusted USB origin");
     check(invoke(R"({"v":1,"id":1,"op":"ble.forget","all":true})", fake::ble).string("error") == "unauthorized", "BLE memory mutation still needs token");

@@ -767,6 +767,9 @@ struct Service::Impl {
             number("reason", data.wifi.disconnect_reason); number("rssi", data.wifi.rssi);
             number("remember_pending", saved.wifi_pending); number("memory_error", saved.wifi_error);
             string("memory_error_name", esp_err_to_name(saved.wifi_error));
+        } else if (op == "ble.passkey") {
+            if (origin != Origin::serial) { fail("physical_only"); return; }
+            number("code", ble_diagnostics().pairing_code);
         } else if (op == "ble.status") {
             const auto data = ble_diagnostics(); const auto saved = memory_snapshot();
             number("enabled", data.enabled); number("scanning", data.scanning); number("switching", data.switching);

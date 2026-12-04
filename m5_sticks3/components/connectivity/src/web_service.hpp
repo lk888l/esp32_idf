@@ -5,6 +5,7 @@
 #include "web_policy.hpp"
 #include <array>
 #include <atomic>
+#include <string_view>
 namespace connectivity
 {
 // HTTP task owns all sessions and sockets. Owner task only schedules bounded work.
@@ -20,9 +21,11 @@ class WebService
     WebService(httpd_handle_t server, RequestHandler handler, void *context);
     struct Session
     {
+        ~Session();
         char token[33]{};
         int64_t last_used = 0;
         uint32_t generation = 0;
+        uint32_t ota_job = 0;
         web::ReplayWindow replay{};
     };
     struct Batch
@@ -54,6 +57,7 @@ class WebService
     static void work(void *context);
     static void closed(void *context);
     esp_err_t handle(httpd_req_t *request);
+    esp_err_t ota_request(httpd_req_t *request, std::string_view path);
     esp_err_t socket(httpd_req_t *request);
     void tick();
     void collect(Client &client);

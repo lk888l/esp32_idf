@@ -7,6 +7,7 @@
 #include <limits>
 #include "app_manager.hpp"
 #include "bsp_board.hpp"
+#include "c3/ota.hpp"
 #include "clock_service.hpp"
 #include "driver/gpio.h"
 #include "driver/rtc_io.h"
@@ -123,6 +124,7 @@ esp_err_t enter_deep_sleep(app::AppManager& manager, uint32_t timer_seconds)
     // RTC_DATA_ATTR clock metadata uses IDF's automatic RTC memory retention.
     if (result != ESP_OK) return fail(result);
 
+    if (!c3::ota::suspend_if_idle()) return fail(ESP_ERR_INVALID_STATE);
     const auto clock = clock_service::snapshot();
     clock_service::prepare_for_sleep();
     // Stop consumers before isolating pins or switching their rails off.

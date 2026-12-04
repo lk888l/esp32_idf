@@ -6,7 +6,10 @@ idf_component_register(
     REQUIRES
         app
         app_modules
+        connectivity
+        esp_timer
         freertos
+        ota
         sleep
 )
 

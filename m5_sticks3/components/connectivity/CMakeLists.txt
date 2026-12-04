@@ -7,6 +7,7 @@ idf_component_register(
     INCLUDE_DIRS "include"
     REQUIRES app model esp_event esp_netif esp_wifi esp_http_server bt nvs_flash
              esp_timer esp_system esp_hw_support bootloader_support json debug_probe clock pc_monitor
+    PRIV_REQUIRES ota ble_ota
 )
 
 # The opt-in UI harness owns stdin in this build; never create two readers.

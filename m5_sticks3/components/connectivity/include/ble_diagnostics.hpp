@@ -20,6 +20,8 @@ struct BleDevice {
 };
 
 struct BleDiagnostics {
+    // Physical display/USB only. Zero means no SMP passkey is pending.
+    uint32_t pairing_code = 0;
     bool enabled = false;
     bool scanning = false;
     bool connecting = false;

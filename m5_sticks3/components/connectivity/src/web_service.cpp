@@ -1,4 +1,5 @@
 #include "web_service.hpp"
+#include "c3/ota.hpp"
 #include "cJSON.h"
 #include "connectivity_policy.hpp"
 #include "esp_heap_caps.h"
@@ -9,6 +10,7 @@
 #include "web_pairing.hpp"
 #include <algorithm>
 #include <cerrno>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -110,7 +112,27 @@ void random_token(char *out)
     for (size_t i = 0; i < 16; ++i)
         snprintf(out + i * 2, 3, "%02x", bytes[i]);
 }
+bool query_uint(httpd_req_t *r, const char *name, uint32_t &out)
+{
+    char query[64], value[16];
+    if (httpd_req_get_url_query_str(r, query, sizeof(query)) != ESP_OK ||
+        httpd_query_key_value(query, name, value, sizeof(value)) != ESP_OK)
+        return false;
+    const char *end = value + strlen(value);
+    const auto result = std::from_chars(value, end, out);
+    return result.ec == std::errc{} && result.ptr == end;
+}
+esp_err_t ota_conflict(httpd_req_t *r)
+{
+    const auto s = c3::ota::status();
+    return error(r, s.error[0] ? s.error : "ota_job_conflict", "409 Conflict");
+}
 } // namespace
+WebService::Session::~Session()
+{
+    if (ota_job)
+        c3::ota::cancel(ota_job);
+}
 WebService::WebService(httpd_handle_t s, RequestHandler h, void *c) : server_(s), handler_(h), context_(c)
 {
     boot_ = esp_random();
@@ -134,14 +156,16 @@ void WebService::destroy(WebService *self)
 esp_err_t WebService::start()
 {
     for (const auto *uri :
-         {"/", "/app.js", "/api/v1/web", "/api/v1/session", "/api/v1/control", "/api/v1/stream"})
+         {"/", "/ota", "/app.js", "/api/v1/web", "/api/v1/session", "/api/v1/control", "/api/v1/stream",
+          "/api/v1/ota/status", "/api/v1/ota/begin", "/api/v1/ota/chunk", "/api/v1/ota/finish", "/api/v1/ota/cancel"})
     {
         httpd_uri_t route{};
         route.uri = uri;
         route.user_ctx = this;
         route.handler = WebService::route;
-        route.method =
-            (!strcmp(uri, "/api/v1/session") || !strcmp(uri, "/api/v1/control")) ? HTTP_POST : HTTP_GET;
+        const std::string_view path(uri);
+        route.method = (path == "/api/v1/session" || path == "/api/v1/control" ||
+                        (path.starts_with("/api/v1/ota/") && path != "/api/v1/ota/status")) ? HTTP_POST : HTTP_GET;
         route.is_websocket = !strcmp(uri, "/api/v1/stream");
         if (route.is_websocket)
             route.handler = stream_route;
@@ -255,9 +279,13 @@ esp_err_t WebService::handle(httpd_req_t *r)
     }
     if (!same_origin(r, false))
         return error(r, "origin_rejected", "403 Forbidden");
-    if (!strcmp(r->uri, "/") || !strcmp(r->uri, "/app.js"))
+    const std::string_view uri(r->uri);
+    const auto path = uri.substr(0, uri.find('?'));
+    if (path.starts_with("/api/v1/ota/"))
+        return ota_request(r, path);
+    if (path == "/" || path == "/ota" || path == "/app.js")
     {
-        const bool html = !strcmp(r->uri, "/");
+        const bool html = path != "/app.js";
         httpd_resp_set_type(r, html ? "text/html; charset=utf-8" : "text/javascript; charset=utf-8");
         httpd_resp_set_hdr(r, "Cache-Control", "no-cache");
         httpd_resp_set_hdr(r, "X-Content-Type-Options", "nosniff");
@@ -318,7 +346,6 @@ esp_err_t WebService::handle(httpd_req_t *r)
         session.~Session();
         new (&session) Session();
         random_token(session.token);
-        generation_ = web_session_generation();
         session.generation = ++session_sequence_;
         session.last_used = esp_timer_get_time();
         char output[128];
@@ -351,6 +378,88 @@ esp_err_t WebService::handle(httpd_req_t *r)
         return error(r, "empty_response", "500 Internal Server Error");
     replay.save(number, body, output);
     return json(r, output);
+}
+esp_err_t WebService::ota_request(httpd_req_t *r, std::string_view path)
+{
+    namespace ota = c3::ota;
+    if (path == "/api/v1/ota/status")
+    {
+        const auto s = ota::status();
+        char body[512];
+        snprintf(body, sizeof(body),
+                 "{\"job\":%lu,\"state\":\"%s\",\"error\":\"%s\",\"received\":%lu,\"size\":%lu,"
+                 "\"version\":\"%s\",\"running\":\"%s\",\"slot\":\"%s\",\"busy\":%s}",
+                 (unsigned long)s.job, s.state, s.error, (unsigned long)s.received, (unsigned long)s.size,
+                 s.version, s.running, s.slot, s.busy ? "true" : "false");
+        return json(r, body);
+    }
+    const int index = bearer(r);
+    if (index < 0)
+        return error(r, "unauthorized", "401 Unauthorized");
+    auto &owner = sessions_[index].ota_job;
+    if (path == "/api/v1/ota/begin")
+    {
+        char body[257]{};
+        if (!read_body(r, body))
+            return error(r, "invalid_manifest");
+        auto *root = parse(body);
+        const auto *size = cJSON_GetObjectItemCaseSensitive(root, "size");
+        const double length = cJSON_IsNumber(size) ? size->valuedouble : 0;
+        uint32_t job{};
+        const bool valid = length > 0 && length <= UINT32_MAX && std::floor(length) == length &&
+                           *string(root, "version") && *string(root, "sha256");
+        const bool began = valid && ota::begin(ota::Source::local, static_cast<uint32_t>(length),
+                                               string(root, "sha256"), string(root, "version"), job);
+        cJSON_Delete(root);
+        if (!valid)
+            return error(r, "invalid_manifest");
+        if (!began)
+            return ota_conflict(r);
+        owner = job;
+        char result[48];
+        snprintf(result, sizeof(result), "{\"job\":%lu}", (unsigned long)job);
+        return json(r, result);
+    }
+    uint32_t job{};
+    if (!query_uint(r, "job", job) || job == 0 || job != owner)
+        return error(r, "wrong_job", "409 Conflict");
+    if (path == "/api/v1/ota/chunk")
+    {
+        uint32_t offset{};
+        char type[40]{};
+        if (!query_uint(r, "offset", offset) || !r->content_len || r->content_len > 32768 ||
+            httpd_req_get_hdr_value_str(r, "Content-Type", type, sizeof(type)) != ESP_OK ||
+            strcmp(type, "application/octet-stream"))
+            return error(r, "invalid_chunk");
+        const auto s = ota::status();
+        if (s.job != job || !s.busy || s.received != offset || offset > s.size || r->content_len > s.size - offset)
+            return error(r, "wrong_offset", "409 Conflict");
+        uint8_t bytes[1024];
+        const int64_t deadline = esp_timer_get_time() + 30'000'000;
+        for (size_t left = r->content_len; left;)
+        {
+            int count = httpd_req_recv(r, reinterpret_cast<char *>(bytes), std::min(left, sizeof(bytes)));
+            if (count <= 0 || esp_timer_get_time() >= deadline)
+            {
+                ota::cancel(job);
+                owner = 0;
+                return error(r, "incomplete_chunk", "408 Request Timeout");
+            }
+            if (!ota::write(job, offset, bytes, count))
+                return ota_conflict(r);
+            offset += count;
+            left -= count;
+        }
+        char result[48];
+        snprintf(result, sizeof(result), "{\"received\":%lu}", (unsigned long)offset);
+        return json(r, result);
+    }
+    if (r->content_len)
+        return error(r, "unexpected_body");
+    if (!(path == "/api/v1/ota/finish" ? ota::finish(job) : ota::cancel(job)))
+        return ota_conflict(r);
+    owner = 0;
+    return json(r, "{\"accepted\":true}");
 }
 void WebService::closed(void *p)
 {

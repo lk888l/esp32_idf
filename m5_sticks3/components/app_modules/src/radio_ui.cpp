@@ -323,6 +323,16 @@ struct RadioUi::Impl {
         for (auto* bar : bars) show(bar, view == View::overview);
         set_text(title, wifi() ? LV_SYMBOL_WIFI " WIFI ANALYZER" :
                                 LV_SYMBOL_BLUETOOTH " BLE ANALYZER");
+        if (!wifi() && ble.pairing_code) {
+            for (auto* bar : bars) show(bar, false);
+            set_text(headline, "Pairing code");
+            std::snprintf(text, sizeof(text), "%06lu", static_cast<unsigned long>(ble.pairing_code));
+            set_text(subhead, "");
+            set_text(body, text);
+            set_text(action, "Enter on peer");
+            set_text(footer, "BLUETOOTH PAIRING");
+            return;
+        }
         if (wifi()) {
             if (status.wifi.state == connectivity::WifiState::connected)
                 std::snprintf(text, sizeof(text), "%d dBm", status.wifi.rssi);

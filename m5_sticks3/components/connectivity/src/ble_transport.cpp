@@ -13,6 +13,8 @@
 
 #include "app_task.hpp"
 #include "ble_bond_store.hpp"
+#include "c3/ble_ota.hpp"
+#include "esp_random.h"
 #include "ble_gatt_client.hpp"
 #include "connectivity_policy.hpp"
 #include "esp_log.h"
@@ -27,6 +29,7 @@
 #include "host/ble_uuid.h"
 #include "host/util/util.h"
 #include "nimble/nimble_port.h"
+#include "nvs.h"
 #include "os/os_mbuf.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
@@ -420,6 +423,34 @@ struct BleTransport::Impl final : AppTask {
 #endif
     }
 
+    uint16_t pairing_handle = BLE_HS_CONN_HANDLE_NONE;
+
+    void clear_passkey(uint16_t handle = BLE_HS_CONN_HANDLE_NONE)
+    {
+        if (handle != BLE_HS_CONN_HANDLE_NONE && handle != pairing_handle) return;
+        pairing_handle = BLE_HS_CONN_HANDLE_NONE;
+        update_diagnostics([](BleDiagnostics& value) { value.pairing_code = 0; });
+    }
+
+    void show_passkey(const ble_gap_event& event)
+    {
+        const auto handle = event.passkey.conn_handle;
+        if (event.passkey.params.action != BLE_SM_IOACT_DISP ||
+            (pairing_handle != BLE_HS_CONN_HANDLE_NONE && handle != pairing_handle)) {
+            ble_gap_terminate(handle, BLE_ERR_REM_USER_CONN_TERM);
+            return;
+        }
+        ble_sm_io io{};
+        io.action = BLE_SM_IOACT_DISP;
+        io.passkey = 100000 + esp_random() % 900000;
+        pairing_handle = handle;
+        update_diagnostics([&](BleDiagnostics& value) { value.pairing_code = io.passkey; });
+        if (ble_sm_inject_io(handle, &io) != 0) {
+            clear_passkey(handle);
+            ble_gap_terminate(handle, BLE_ERR_REM_USER_CONN_TERM);
+        }
+    }
+
     void change_enabled(bool enabled)
     {
         if (bond_store.error() != 0) enabled = false;
@@ -431,6 +462,8 @@ struct BleTransport::Impl final : AppTask {
             refresh_enabled();
             return;
         }
+        clear_passkey();
+        c3::ble_ota::reset_link();
         cancel_switch();
         if (ble_gap_adv_active()) {
             const int result = ble_gap_adv_stop();
@@ -504,6 +537,11 @@ struct BleTransport::Impl final : AppTask {
             return (address.type & 1) == (command.address.type & 1) &&
                 std::memcmp(address.val, command.address.val, sizeof(address.val)) == 0;
         };
+        ble_gap_conn_desc inbound{};
+        if (command.all || (connection != BLE_HS_CONN_HANDLE_NONE &&
+            !ble_gap_conn_find(connection, &inbound) && same_address(inbound.peer_id_addr))) {
+            c3::ble_ota::reset_link();
+        }
         if (command.all || (switch_deadline && same_address(pending_connect.address))) cancel_switch();
         if (is_connecting()) {
             const auto observed = diagnostics();
@@ -632,7 +670,11 @@ struct BleTransport::Impl final : AppTask {
                 self->peer_connect_allowed = false;
             }
             break;
+        case BLE_GAP_EVENT_PASSKEY_ACTION:
+            self->show_passkey(*event);
+            break;
         case BLE_GAP_EVENT_DISCONNECT:
+            self->clear_passkey(event->disconnect.conn.conn_handle);
             if (event->disconnect.conn.conn_handle == self->peer_connection) {
                 self->gatt.disconnected();
                 const bool expected = self->peer_disconnect_requested &&
@@ -653,6 +695,7 @@ struct BleTransport::Impl final : AppTask {
             }
             break;
         case BLE_GAP_EVENT_ENC_CHANGE: {
+            self->clear_passkey(event->enc_change.conn_handle);
             if (self->enforce_store_health(event->enc_change.conn_handle)) break;
             self->gatt.security_complete(event->enc_change.conn_handle, event->enc_change.status);
             ble_gap_conn_desc description{};
@@ -804,6 +847,17 @@ struct BleTransport::Impl final : AppTask {
             return;
         }
         self->host_synced.store(true, std::memory_order_release);
+        // Existing bonds may have cached the NUS/DAP-only table. Persist the
+        // notice once so later boots do not invalidate a current client cache.
+        nvs_handle_t nvs{};
+        const auto opened = nvs_open("stick_ble", NVS_READWRITE, &nvs);
+        uint8_t layout = 0;
+        if (opened != ESP_OK || nvs_get_u8(nvs, "layout", &layout) != ESP_OK || layout != 1) {
+            ble_svc_gatt_changed(1, UINT16_MAX);
+            if (opened == ESP_OK && nvs_set_u8(nvs, "layout", 1) == ESP_OK)
+                nvs_commit(nvs);
+        }
+        if (opened == ESP_OK) nvs_close(nvs);
         self->advertise();
     }
 
@@ -813,6 +867,8 @@ struct BleTransport::Impl final : AppTask {
         if (self == nullptr) {
             return;
         }
+        self->clear_passkey();
+        c3::ble_ota::reset_link();
         self->host_synced.store(false, std::memory_order_release);
         self->gatt.disconnected();
         self->cancel_switch();
@@ -882,6 +938,9 @@ struct BleTransport::Impl final : AppTask {
     static int gap_event(ble_gap_event* event, void* argument)
     {
         auto* self = static_cast<Impl*>(argument);
+        if (!self->stopping.load(std::memory_order_acquire) &&
+            self->radio_enabled.load(std::memory_order_acquire) && self->bond_store.error() == 0)
+            c3::ble_ota::on_gap_event(*event);
         switch (event->type) {
         case BLE_GAP_EVENT_CONNECT:
             self->update_state([](BleSnapshot& value) { value.advertising = false; });
@@ -895,7 +954,11 @@ struct BleTransport::Impl final : AppTask {
                 self->advertise();
             }
             break;
+        case BLE_GAP_EVENT_PASSKEY_ACTION:
+            self->show_passkey(*event);
+            break;
         case BLE_GAP_EVENT_DISCONNECT:
+            self->clear_passkey(event->disconnect.conn.conn_handle);
             if (event->disconnect.conn.conn_handle != self->connection) {
                 break;
             }
@@ -941,6 +1004,7 @@ struct BleTransport::Impl final : AppTask {
             break;
         }
         case BLE_GAP_EVENT_ENC_CHANGE: {
+            self->clear_passkey(event->enc_change.conn_handle);
             if (self->enforce_store_health(event->enc_change.conn_handle)) break;
             if (!self->adopt_connection(event->enc_change.conn_handle)) {
                 break;
@@ -1329,16 +1393,15 @@ esp_err_t BleTransport::start(const char* name, RequestHandler handler, void* co
     self->update_state([](BleSnapshot& value) { value = BleSnapshot{}; });
     ble_hs_cfg.reset_cb = Impl::on_reset;
     ble_hs_cfg.sync_cb = Impl::on_sync;
-    // Secure Connections Just Works encrypts the link without MITM proof.
-    // Disable legacy pairing in sdkconfig to require SC. IDF's sm_sc_only
-    // additionally requires authenticated Level 4 GATT access, which would
-    // incorrectly reject every Just Works peer with ATT error 0x05.
+    // Legacy pairing is disabled. OTA additionally requires an authenticated
+    // bond and 128-bit key at each characteristic. Existing Just Works bonds
+    // retain their original access to encrypted NUS and DAP attributes.
     ble_hs_cfg.sm_sc = 1;
     ble_hs_cfg.sm_sc_only = 0;
     ble_hs_cfg.sm_sec_lvl = 2;
     ble_hs_cfg.sm_bonding = 1;
-    ble_hs_cfg.sm_mitm = 0;
-    ble_hs_cfg.sm_io_cap = BLE_HS_IO_NO_INPUT_OUTPUT;
+    ble_hs_cfg.sm_mitm = 1;
+    ble_hs_cfg.sm_io_cap = BLE_SM_IO_CAP_DISP_ONLY;
     ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
     ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
     ble_hs_cfg.store_status_cb = Impl::store_status;
@@ -1364,6 +1427,11 @@ esp_err_t BleTransport::start(const char* name, RequestHandler handler, void* co
         ESP_LOGE(kTag, "GATT initialization failed: %d", status);
         stop();
         return ESP_FAIL;
+    }
+    const esp_err_t ota_status = c3::ble_ota::register_service();
+    if (ota_status != ESP_OK) {
+        stop();
+        return ota_status;
     }
     self->update_state([](BleSnapshot& value) { value.enabled = true; });
     if (!self->AppTask::start()) {
@@ -1397,7 +1465,9 @@ esp_err_t BleTransport::stop()
     if (!self->AppTask::stop(pdMS_TO_TICKS(2000))) {
         return ESP_ERR_TIMEOUT;
     }
-    // No application callback is running beyond this point.
+    // No host callback is running beyond this point.
+    c3::ble_ota::shutdown();
+    self->clear_passkey();
     if (self->command_event_initialized) {
         ble_npl_eventq_remove(nimble_port_get_dflt_eventq(), &self->command_event);
         ble_npl_event_deinit(&self->command_event);

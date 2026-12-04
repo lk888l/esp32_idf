@@ -206,13 +206,13 @@ python tools/dap_bridge.py ble --address AA:BB:CC:DD:EE:FF
 无桌面配对代理的 Linux 主机如首次配对超时，先在终端完成一次系统配对，再运行桥接器：
 
 ```text
-bluetoothctl --agent NoInputNoOutput
+bluetoothctl --agent KeyboardOnly
 pair AA:BB:CC:DD:EE:FF
 # 等待 Pairing successful 后退出 bluetoothctl。
 quit
 ```
 
-该代理沿用设备的 Just Works 配对方式。不要在配对完成前退出代理。
+首次配对时进入 StickS3 的 BLE 页面，在主机提示处输入设备显示的六位码。配对成功后再打开 B-DAP 页面。
 Linux 桥接器固定按最小 ATT MTU 23 分片，避免依赖 BlueZ 不公开的 MTU 查询接口。
 
 等待桥接器显示 `Ready`（BLE 配对已完成）后，在另一个终端执行：

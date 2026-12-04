@@ -221,8 +221,10 @@ notification/indication subscriptions. It does not implement the complete
 application protocol of the peer. Scanning does not
 discover classic Bluetooth devices, and this is not SPP, audio or general file transfer.
 
-The NUS link uses Secure Connections with Just Works encryption and persists peer
-bonds in NVS for encrypted reconnects. Legacy pairing and debug keys are disabled.
+The NUS link uses Secure Connections and persists peer bonds in NVS for
+encrypted reconnects. A keyboard-capable host can enter the passkey shown on
+the BLE screen. Existing Just Works bonds can still access NUS. Firmware
+updates require an authenticated bond. Legacy pairing and debug keys are disabled.
 Only the current peer can replace its stale bond; a full bond store returns an
 error rather than silently removing another peer. The API token still authorizes writes. This protects against passive
 radio capture, but Just Works does not authenticate the peer against active
@@ -276,15 +278,15 @@ existing fixed 96 KiB TLSF arena into PSRAM without changing its allocator or
 the 2×60-line DMA display buffers. Keep the SPI interrupt at `intr_flags=0`:
 its completion callback touches LVGL objects and must be masked during flash
 cache suspension for NVS writes.
-The custom partition table keeps NVS and the factory offset unchanged and
-provides a 3 MiB factory app slot. Remaining flash is reserved; OTA is not
-implemented by this change.
+The 8 MiB partition table keeps the original NVS and PHY partitions and
+provides two application slots of 4032 KiB each. Configure the project's
+signing key before building or migrating a factory device. [OTA guide](ota.md)
 
 ```bash
 docker exec -w /workspace/esp32_idf/m5_sticks3 esp-dev bash -lc \
-  'source /opt/esp/idf/export.sh && idf.py -B build/codex-idf build'
+  'source /opt/esp-idf/export.sh && idf.py -B build/codex-idf build'
 docker exec -w /workspace/esp32_idf/m5_sticks3 esp-dev bash -lc \
-  'source /opt/esp/idf/export.sh && idf.py -B build/codex-idf -p /dev/ttyACM0 flash'
+  'source /opt/esp-idf/export.sh && idf.py -B build/codex-idf -p /dev/ttyACM0 flash'
 ```
 
 Use menuconfig's **M5-StickS3 connectivity** to disable either transport.
@@ -310,5 +312,5 @@ state snapshot, as the existing motion module does. Do not call
 
 Large file transfers need their own chunk framing, sequence numbers, integrity
 checks, cancellation and flow control; the current request/response channel
-is deliberately bounded. Bulk transfer, OTA, cloud access and remote actuator
-commands are not yet implemented.
+is deliberately bounded. Wi-Fi and BLE firmware upgrades use dedicated
+transfer endpoints. [OTA guide](ota.md)

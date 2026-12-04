@@ -30,6 +30,7 @@
 - `TAP RUNNER`：不依赖 IMU，按 KEY2 跳过随机高度的障碍
 - 受保护 Wi-Fi 热点、STA 配网与重试，提供统一 HTTP JSON API
 - BLE 加密 GATT、持久配对、长响应读取和通知，与 HTTP 共用查询、回显、遥测和配网协议
+- Wi-Fi / 蓝牙固件升级，共用 RSA 签名应用、A/B 分区和首启回滚。网页入口为 `http://设备IP/ota`，蓝牙客户端为 `tools/ble_ota.py`。[签名、首次 USB 迁移与升级步骤](docs/ota.md)
 - KEY1（GPIO11）：下一项 / 返回；KEY2（GPIO12）：打开 / 页面动作
 - MOTION 页面按 KEY2 可把当前航向设为相对零点
 
@@ -153,6 +154,8 @@ ESP32 的 RTC 继续计时；KEY1/KEY2 可随时唤醒，回到主菜单。已�
 
 当前开发容器名为 `esp-dev`，宿主机项目路径在容器中映射为
 `/workspace/esp32_idf/m5_sticks3`：
+
+构建使用本机的 `.ota-private/release.pem` 为应用签名。新工作区需先配置签名密钥，旧 factory 固件首次迁移前需备份设备。[签名与迁移步骤](docs/ota.md)
 
 ```bash
 docker exec -it -w /workspace/esp32_idf/m5_sticks3 esp-dev bash
